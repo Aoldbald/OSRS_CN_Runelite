@@ -76,7 +76,7 @@ public class MissingPrivacyTest
                     m.getName().equals("collectMissing") || m.getName().equals("uploadMissing") ? enabled : null);
             ScheduledExecutorService executor = (ScheduledExecutorService) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{ScheduledExecutorService.class}, (p,m,a) -> null);
-            set(collector, "dir", root.toFile()); set(collector, "installId", "test01");
+            set(collector, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(root)); set(collector, "installId", "test01");
             set(collector, "config", config); set(collector, "executor", executor);
             set(uploader, "config", config); set(uploader, "collector", collector); set(uploader, "gson", new Gson());
             set(uploader, "httpClient", new OkHttpClient() {
@@ -94,7 +94,7 @@ public class MissingPrivacyTest
                 }
             });
         }
-        Path file() { return collector.missingFile().toPath(); }
+        Path file() { return net.runelite.client.util.Filepath.Unchecked.getPath(collector.missingFile()); }
         Path state() { return root.resolve(".upload_state"); }
         void seed(String... rows) throws Exception
         {

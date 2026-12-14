@@ -2,6 +2,7 @@ package com.osrscn.hooks;
 
 import com.osrscn.glyph.GlyphService;
 import com.osrscn.translate.AiTranslator;
+import com.osrscn.text.Tags;
 import com.osrscn.translate.TranslationStore;
 import com.osrscn.translate.Translator;
 import java.util.ArrayList;
@@ -267,6 +268,22 @@ public class InterfaceTranslator
 	private String failedSig = null; // frame that last failed layout (translation pending): retry throttle
 	private int pendingCooldown = 0;
 	private boolean pendingHasAi = false; // last incomplete pass waited on AI (throttle) vs glyph upload (don't)
+	// A run the tables and AI cannot supply must not hold the whole page in English: once the wait is over
+	// the run is laid out as literal English (glyph text) next to the Chinese. AI off: immediately. AI on:
+	// after AI_WAIT_PASSES consecutive incomplete passes on the same frame (cooldown 30 ticks each, ~5s);
+	// capSig then marks that frame as "waited long enough" so every later re-lay of it falls back at once.
+	private static final int AI_WAIT_PASSES = 8;
+	// A committed page that contains English fallbacks is re-laid on this slow cadence while AI is on
+	// (~5s at 20ms/tick), so an AI translation that arrives later replaces the English by itself.
+	private static final int FALLBACK_RELAY_TICKS = 250;
+	private int aiWaitPasses = 0;
+	private String capSig = null;
+	private int fallbackRetry = 0;
+	private boolean fallbackUsed = false; // set by layoutInline: at least one run was laid out as English
+	// Runs whose AI wait already ran out once: any later frame holding them (scrolling, tab switch) falls
+	// back at once instead of waiting again. passPending collects the runs a pass is still waiting on.
+	private final java.util.Set<String> waitedOut = new java.util.HashSet<>();
+	private final List<String> passPending = new ArrayList<>();
 	private int sigTick = 0; // committed-state signature is only rebuilt every 8th tick (cost control)
 
 	/**
@@ -445,6 +462,44 @@ public class InterfaceTranslator
 	 * bug that left icons stranded under the compacted text. Types: 3=rectangle (the invisible click hitbox
 	 * of a link, opacity 255 + listener), 5=graphic (icon sprite), 9=line (divider).
 	 */
+	/**
+	 * White text inside a paragraph (e.g. "enables auto-casting combat spells so ...") is emphasis, not a
+	 * header: the white run shares a native row with the body word right before or right after it. Treating
+	 * it as a header split the sentence into fragments that no table row matches.
+	 */
+	private boolean inlineEmphasis(List<Widget> prose, int idx, Map<Long, int[]> nat)
+	{
+		int first = idx;
+		while (first > 0 && classify(prose.get(first - 1)) == ProseKind.HEADER)
+		{
+			first--;
+		}
+		int last = idx;
+		while (last + 1 < prose.size() && classify(prose.get(last + 1)) == ProseKind.HEADER)
+		{
+			last++;
+		}
+		Widget before = proseNeighbour(prose, first, -1);
+		Widget after = proseNeighbour(prose, last, 1);
+		return (before != null && nat.get(widgetKey(before))[1] == nat.get(widgetKey(prose.get(first)))[1])
+				|| (after != null && nat.get(widgetKey(after))[1] == nat.get(widgetKey(prose.get(last)))[1]);
+	}
+
+	/** The nearest body word next to {@code idx} in direction {@code step}, skipping our blanks and hitboxes. */
+	private Widget proseNeighbour(List<Widget> prose, int idx, int step)
+	{
+		for (int i = idx + step; i >= 0 && i < prose.size(); i += step)
+		{
+			ProseKind k = classify(prose.get(i));
+			if (k == ProseKind.OURS || k == ProseKind.HITBOX)
+			{
+				continue;
+			}
+			return k == ProseKind.WORD ? prose.get(i) : null;
+		}
+		return null;
+	}
+
 	private ProseKind classify(Widget w)
 	{
 		int type = w.getType();
@@ -553,6 +608,7 @@ public class InterfaceTranslator
 			decommitRepop(container);
 			committedSig = null;
 			failedSig = null;
+			fallbackRetry = 0;
 			lastProseSig = effectiveEnglishSig(container, prose);
 			restartSettling();
 			decision = "REPOP[" + repop + "]";
@@ -562,7 +618,12 @@ public class InterfaceTranslator
 			// Committed steady state. Keep the scroll region we shrank pinned (a clientscript may re-grow it)
 			// and clamp scrollY into range every tick; only rebuild the (expensive) signature every 8th tick.
 			maintainProseScroll(container);
-			if ((++sigTick & 7) != 0)
+			if (fallbackRetry > 0 && --fallbackRetry == 0)
+			{
+				committedSig = null; // page holds English fallbacks and AI is on: re-lay to pick up new AI results
+				decision = "FALLBACK_RELAY";
+			}
+			else if ((++sigTick & 7) != 0)
 			{
 				settleTicks++;
 				collectSettled();
@@ -619,17 +680,33 @@ public class InterfaceTranslator
 					nat.put(widgetKey(w), new int[]{nativeX(w), nativeY(w)});
 				}
 				restoreOwnedToEnglish(container);
-				boolean complete = layoutInline(container, prose, nat, glyph.uiSize());
+				boolean sameFrame = sig.equals(failedSig);
+				// AI backend unreachable (e.g. Ollama not running): nothing will arrive, fall back at once
+				boolean fallbackOk = !cfgAiInterface || sig.equals(capSig) || (aiTranslator != null && aiTranslator.isFailing());
+				boolean complete = layoutInline(container, prose, nat, glyph.uiSize(), fallbackOk);
 				if (complete)
 				{
 					committedSig = sig;
 					failedSig = null;
+					aiWaitPasses = 0;
+					fallbackRetry = fallbackUsed && cfgAiInterface ? FALLBACK_RELAY_TICKS : 0;
 				}
 				else if (pendingHasAi)
 				{
 					committedSig = null;
 					failedSig = sig;
 					pendingCooldown = 30; // ~600ms before re-asking the AI about this same frame
+					aiWaitPasses = sameFrame ? aiWaitPasses + 1 : 1;
+					if (aiWaitPasses >= AI_WAIT_PASSES)
+					{
+						capSig = sig; // waited long enough: the next tick re-lays this frame with English fallbacks
+						if (waitedOut.size() > 4000)
+						{
+							waitedOut.clear();
+						}
+						waitedOut.addAll(passPending);
+						failedSig = null;
+					}
 				}
 				else
 				{
@@ -829,8 +906,11 @@ public class InterfaceTranslator
 	 * Only when everything is ready does phase 2 pour the Chinese in, reposition icons/dividers inline, and
 	 * blank the leftover word slots. Finishes by shrinking the scroll region to the compacted height.
 	 */
-	private boolean layoutInline(Widget container, List<Widget> prose, Map<Long, int[]> nat, int size)
+	private boolean layoutInline(Widget container, List<Widget> prose, Map<Long, int[]> nat, int size,
+			boolean fallbackOk)
 	{
+		fallbackUsed = false;
+		passPending.clear();
 		int gw = glyph.glyphWidth(size);
 		int lineH = glyph.glyphHeight(size) + 2; // +2 leading: the raw glyph ink height sets lines touching
 		boolean ai = cfgAiInterface;
@@ -919,7 +999,7 @@ public class InterfaceTranslator
 				i++;
 				continue;
 			}
-			if (k == ProseKind.HEADER)
+			if (k == ProseKind.HEADER && !inlineEmphasis(prose, i, nat))
 			{
 				// A header may itself be split word-per-widget: merge consecutive same-row header slots into
 				// one item so it translates whole instead of once per fragment.
@@ -942,6 +1022,10 @@ public class InterfaceTranslator
 					j++;
 				}
 				String zh = plainZh(rawH.toString(), ai);
+				if (zh == null && mayFallBack(rawH.toString(), fallbackOk))
+				{
+					zh = englishFallback(rawH.toString());
+				}
 				if (zh == null || glyph.toImgTags(zh, 0xffffff, 0, size) == null)
 				{
 					ready = false; // keep walking: warm every remaining translation this pass
@@ -967,6 +1051,10 @@ public class InterfaceTranslator
 				// quest) - render the Chinese in the same colour instead of hardcoding yellow
 				int lc = linkColor(a.getText(), a.getTextColor() & 0xFFFFFF);
 				String zh = plainZh(a.getText(), ai);
+				if (zh == null && mayFallBack(a.getText(), fallbackOk))
+				{
+					zh = englishFallback(a.getText());
+				}
 				if (zh == null || glyph.toImgTags(zh, lc, 0, size) == null)
 				{
 					ready = false;
@@ -990,13 +1078,15 @@ public class InterfaceTranslator
 			// WORD run: gather consecutive words (no big native y-gap).
 			List<Widget> words = new ArrayList<>();
 			StringBuilder raw = new StringBuilder();
+			StringBuilder spaced = new StringBuilder(); // the old always-space join: older table rows use it
 			int lastY = ay;
 			int maxNativeY = ay;
 			int j = i;
 			while (j < prose.size())
 			{
 				Widget ww = prose.get(j);
-				if (classify(ww) != ProseKind.WORD)
+				ProseKind kw = classify(ww);
+				if (kw != ProseKind.WORD && !(kw == ProseKind.HEADER && inlineEmphasis(prose, j, nat)))
 				{
 					break;
 				}
@@ -1006,24 +1096,48 @@ public class InterfaceTranslator
 					break; // paragraph gap
 				}
 				words.add(ww);
-				if (raw.length() > 0)
+				// a body slot right after inline white emphasis starts with the punctuation (", simply ..."):
+				// joining with a space made "combat , simply", which no table row matches
+				if (raw.length() > 0 && !LEADING_PUNCT.matcher(JournalReconstructor.strip(ww.getText())).find())
 				{
 					raw.append(' ');
 				}
+				if (spaced.length() > 0)
+				{
+					spaced.append(' ');
+				}
 				raw.append(ww.getText());
+				spaced.append(ww.getText());
 				lastY = wy;
 				maxNativeY = Math.max(maxNativeY, wy);
 				j++;
 			}
 			int bodyColor = dominantColor(words, a.getTextColor());
 			String english = JournalReconstructor.strip(raw.toString()).trim();
-			String zh = english.isEmpty() ? null : plainZh(raw.toString(), ai);
+			String zh = null;
+			if (!english.isEmpty() && !spaced.toString().equals(raw.toString()))
+			{
+				// both joins, table only (no AI, no collection), so only the clean form is ever collected
+				zh = tableOnlyZh(raw.toString());
+				if (zh == null)
+				{
+					zh = tableOnlyZh(spaced.toString());
+				}
+			}
+			if (zh == null && !english.isEmpty())
+			{
+				zh = plainZh(raw.toString(), ai);
+			}
 			if (zh == null)
 			{
 				// Tiny glue fragments between two adjacent links ("or a", "on the") miss the tables and the
 				// AI refuses them - they'd block the whole page forever. Map the common ones, pass any other
 				// short scrap through as literal English; only real sentences may hold the page pending.
 				zh = glueZh(english);
+			}
+			if (zh == null && mayFallBack(english, fallbackOk))
+			{
+				zh = englishFallback(english);
 			}
 			if (zh == null || glyph.toImgTags(zh, bodyColor, 0, size) == null)
 			{
@@ -1192,7 +1306,7 @@ public class InterfaceTranslator
 					int extra = 0;
 					for (int p = k; p < lines.size(); p++)
 					{
-						String piece = glyph.toImgTags(lines.get(p), it.color, 0, size);
+						String piece = runColour(glyph.toImgTags(lines.get(p), it.color, 0, size), it.color);
 						if (piece == null)
 						{
 							continue;
@@ -1210,7 +1324,7 @@ public class InterfaceTranslator
 				}
 				else
 				{
-					String piece = glyph.toImgTags(lines.get(k), it.color, 0, size);
+					String piece = runColour(glyph.toImgTags(lines.get(k), it.color, 0, size), it.color);
 					if (piece != null)
 					{
 						writeRunPiece(words.get(k), piece, advancePx(lines.get(k), gw) + 2, x, cy, lineH, false);
@@ -1335,6 +1449,32 @@ public class InterfaceTranslator
 	}
 
 	/**
+	 * The run's own English, tags stripped, drawn as glyph text when no translation can be had and the wait is
+	 * over (see {@link #AI_WAIT_PASSES}); null for an empty run. Marks the pass so a later AI result can still
+	 * replace it ({@link #FALLBACK_RELAY_TICKS}).
+	 */
+	private boolean mayFallBack(String raw, boolean fallbackOk)
+	{
+		if (fallbackOk || waitedOut.contains(raw))
+		{
+			return true;
+		}
+		passPending.add(raw);
+		return false;
+	}
+
+	private String englishFallback(String raw)
+	{
+		String en = JournalReconstructor.strip(raw == null ? "" : raw).trim();
+		if (en.isEmpty())
+		{
+			return null;
+		}
+		fallbackUsed = true;
+		return en;
+	}
+
+	/**
 	 * Chinese for the glue scraps left between two adjacent inline links ("...with the [Fishing skill]
 	 * or a [Range]..."). Tables miss them and the AI refuses such stubs, which would pin the whole page
 	 * in English forever. Unknown scraps up to a few words pass through literally; longer text returns
@@ -1423,6 +1563,30 @@ public class InterfaceTranslator
 
 	private static final String SKILLGUIDE_TAG = "skillguide860"; // provenance tag on every collected 860 row
 	private static final Pattern LEADING_PUNCT = Pattern.compile("^[,.;:!?]+\\s*");
+
+	/**
+	 * Native characters in a glyph string (English fallback, digits) are drawn in the slot's own colour, so a
+	 * run poured over white emphasis slots came out half white. Tagging the piece keeps the run one colour.
+	 */
+	private static String runColour(String piece, int color)
+	{
+		return piece == null || piece.isEmpty() ? piece
+				: "<col=" + String.format("%06x", color & 0xFFFFFF) + ">" + piece + "</col>";
+	}
+
+	/** Table lookup only (no AI request, no missing-row collection); null when no row matches. */
+	private String tableOnlyZh(String english)
+	{
+		String raw = JournalReconstructor.strip(english).trim();
+		Matcher lead = LEADING_PUNCT.matcher(raw);
+		String key = lead.find() ? raw.substring(lead.end()) : raw;
+		if (key.isEmpty())
+		{
+			return null;
+		}
+		String zh = translator.translateJournalSentence(key, false, SKILLGUIDE_TAG, false);
+		return zh == null ? null : zh.replaceAll("<[^>]*>", "");
+	}
 
 	/** Translate a stripped English fragment to plain Chinese (tags removed), or null if pending. */
 	private String plainZh(String english, boolean ai)
@@ -1761,6 +1925,9 @@ public class InterfaceTranslator
 		purgeProseState();
 		committedSig = null;
 		failedSig = null;
+		capSig = null;
+		aiWaitPasses = 0;
+		fallbackRetry = 0;
 		lastProseSig = "";
 		settleTicks = 0;
 		pendingCollect.clear();
@@ -1866,7 +2033,7 @@ public class InterfaceTranslator
 		List<String> texts = new ArrayList<>(slots.size());
 		for (Widget w : slots)
 		{
-			texts.add(w.getText() == null ? "" : w.getText());
+			texts.add(w.getText() == null ? "" : Tags.expandTokens(w.getText()));
 		}
 		List<JournalReconstructor.Unit> units = JournalReconstructor.reconstruct(texts);
 
@@ -2000,6 +2167,7 @@ public class InterfaceTranslator
 		{
 			return; // empty separator line or already our translation
 		}
+		text = Tags.expandTokens(text);
 		long key = widgetKey(w);
 		if (text.equals(lastSet.get(key)))
 		{
@@ -2092,7 +2260,7 @@ public class InterfaceTranslator
 		StringBuilder sb = new StringBuilder();
 		for (int k = 0; k < count; k++)
 		{
-			String t = slots.get(start + k).getText();
+			String t = Tags.expandTokens(slots.get(start + k).getText());
 			if (t == null)
 			{
 				t = "";
@@ -2887,6 +3055,9 @@ public class InterfaceTranslator
 		// re-derived frame after an EN->CN toggle and SKIP forever, sticking the guide in English
 		committedSig = null;
 		failedSig = null;
+		capSig = null;
+		aiWaitPasses = 0;
+		fallbackRetry = 0;
 		lastProseSig = "";
 		settleTicks = 0;
 		pendingCollect.clear();

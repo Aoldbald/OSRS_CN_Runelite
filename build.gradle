@@ -27,7 +27,7 @@ dependencies {
 }
 
 group = 'com.osrscn'
-version = '0.3.6'
+version = '0.4.0'
 
 tasks.withType(JavaCompile).configureEach {
 	options.encoding = 'UTF-8'

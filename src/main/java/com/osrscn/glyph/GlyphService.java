@@ -6,7 +6,6 @@ import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
@@ -18,7 +17,7 @@ import javax.inject.Singleton;
 
 import com.osrscn.OsrscnConfig;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.RuneLite;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.game.ChatIconManager;
 
 /**
@@ -59,8 +58,9 @@ public class GlyphService
 	// renders for every user out of the box (including those without a system CJK font). See OFL-1.1.txt.
 	private static final String BUNDLED_FONT = "/com/osrscn/SourceHanSansSC-Regular.otf";
 
-	// Optional external drop-in: an .otf/.ttf placed here overrides the bundled font without touching config.
-	private static final File FONT_DIR = new File(RuneLite.RUNELITE_DIR, "osrscn/font");
+	// Optional external fonts live in <plugin directory>/font/. Unset until the plugin hands the directory over.
+	private volatile Filepath fontDir;
+	private String warnedFont; // last configured font name that failed, so a repeated reload logs it once
 
 	@Inject
 	private ChatIconManager chatIconManager;
@@ -129,7 +129,7 @@ public class GlyphService
 	private final Map<Integer, Integer> cropTop = new HashMap<>(); // first ink row to crop from, per size
 	private String fontName;
 	private boolean fontResolved;
-	private Font customBase;      // loaded from config.fontPath(), or null to use the system font
+	private Font customBase;      // loaded from the font/ folder, or null to use the system font
 
 	/** Rendered pixel width of a full-width CJK glyph, for wrap calculations. */
 	public int glyphWidth()
@@ -665,10 +665,16 @@ public class GlyphService
 		return m;
 	}
 
+	/** Hands over the plugin data directory. No disk access happens before this is called. */
+	public void setDirectory(Filepath pluginDirectory)
+	{
+		this.fontDir = pluginDirectory.join("font");
+	}
+
 	/**
-	 * Reload the glyph font from {@code config.fontPath()} (a bundled/system-independent .ttf/.otf) and
-	 * drop every cached glyph so the new font takes effect immediately. Call at start-up and whenever
-	 * the font (or size) setting changes. A blank/invalid path falls back to the system CJK font.
+	 * Reload the glyph font from {@code config.fontPath()} (a file name inside the plugin's font/ folder)
+	 * and drop every cached glyph so the new font takes effect immediately. Call at start-up and whenever
+	 * the font (or size) setting changes. A blank/invalid name falls back to the bundled font.
 	 */
 	public void reloadFont()
 	{
@@ -684,14 +690,27 @@ public class GlyphService
 		customBase = null;
 		fontName = null;
 		fontResolved = false;
-		// Priority: user-configured path > external drop-in (FONT_DIR) > bundled OFL font (JAR) > system CJK.
-		File file = !path.isEmpty() ? new File(path) : externalDropInFont();
+		// Priority: configured file name in font/ > first drop-in in font/ > bundled OFL font (JAR) > system CJK.
+		Filepath dir = fontDir;
+		Filepath file = path.isEmpty() ? externalDropInFont(dir) : resolveFontFile(dir, path);
+		if (!path.isEmpty() && file == null)
+		{
+			if (!path.equals(warnedFont))
+			{
+				log.warn("OSRSCN: font '{}' not found in the plugin font folder, using bundled font", path);
+				warnedFont = path;
+			}
+		}
+		else if (path.isEmpty())
+		{
+			warnedFont = null;
+		}
 		if (file != null)
 		{
-			try
+			try (InputStream in = file.openInputStream())
 			{
 				// TRUETYPE_FONT loads both .ttf and OpenType .otf (CFF included)
-				customBase = Font.createFont(Font.TRUETYPE_FONT, file);
+				customBase = Font.createFont(Font.TRUETYPE_FONT, in);
 				if (!customBase.canDisplay('中'))
 				{
 					log.warn("OSRSCN: font '{}' can't display CJK, using bundled font", file);
@@ -735,23 +754,53 @@ public class GlyphService
 	}
 
 	/**
-	 * Optional external drop-in font in {@code ~/.runelite/osrscn/font/}: lets a user swap the glyph font
-	 * without setting a config path. Overrides the bundled font. Returns the first {@code .otf}/{@code .ttf}
-	 * found, or null (the common case), in which case the bundled JAR font is used.
+	 * The configured font: a bare file name inside {@code fontDir}. An absolute or otherwise multi-segment
+	 * value (including a path saved by an older version) or a missing file yields null, meaning the bundled font.
 	 */
-	private static File externalDropInFont()
+	static Filepath resolveFontFile(Filepath fontDir, String name)
 	{
-		File[] files = FONT_DIR.listFiles((dir, name) ->
-		{
-			String n = name.toLowerCase(java.util.Locale.ROOT);
-			return n.endsWith(".otf") || n.endsWith(".ttf");
-		});
-		if (files == null || files.length == 0)
+		if (fontDir == null || name == null || name.isEmpty())
 		{
 			return null;
 		}
-		java.util.Arrays.sort(files);
-		return files[0];
+		try
+		{
+			Filepath file = fontDir.joinSegment(name);
+			return file.isFile() ? file : null;
+		}
+		catch (IllegalArgumentException e)
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * Optional drop-in font in {@code <plugin directory>/font/}: lets a user swap the glyph font without
+	 * naming it in the settings. Overrides the bundled font. Returns the first {@code .otf}/{@code .ttf}
+	 * found, or null (the common case), in which case the bundled JAR font is used.
+	 */
+	static Filepath externalDropInFont(Filepath fontDir)
+	{
+		if (fontDir == null || !fontDir.isDirectory())
+		{
+			return null;
+		}
+		try (java.util.stream.Stream<Filepath> files = fontDir.walk(1))
+		{
+			return files.filter(Filepath::isFile)
+				.filter(f ->
+				{
+					String n = f.getFileName().toLowerCase(java.util.Locale.ROOT);
+					return n.endsWith(".otf") || n.endsWith(".ttf");
+				})
+				.sorted()
+				.findFirst()
+				.orElse(null);
+		}
+		catch (java.io.IOException | RuntimeException e)
+		{
+			return null;
+		}
 	}
 
 	private Font fontFor(int size)

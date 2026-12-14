@@ -15,10 +15,8 @@ import java.awt.Font;
 import java.awt.GridLayout;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
-import java.io.File;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.BorderFactory;
@@ -39,7 +37,7 @@ import javax.swing.event.DocumentListener;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.PluginPanel;
-import net.runelite.client.RuneLite;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.ui.components.materialtabs.MaterialTab;
 import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
 import net.runelite.client.util.LinkBrowser;
@@ -274,11 +272,17 @@ public class OsrscnPanel extends PluginPanel
 	/** Copy the path of the folder holding the collected missing file. */
 	private void copyMissingDirPath()
 	{
-		File dir = new File(RuneLite.RUNELITE_DIR, "osrscn");
-		//noinspection ResultOfMethodCallIgnored
-		dir.mkdirs();
+		Filepath dir = missing.missingFile().getParent();
+		try
+		{
+			dir.createDirectories();
+		}
+		catch (java.io.IOException ignored)
+		{
+			// the path is still worth copying
+		}
 		Toolkit.getDefaultToolkit().getSystemClipboard()
-				.setContents(new StringSelection(dir.getPath()), null);
+				.setContents(new StringSelection(dir.toString()), null);
 	}
 
 	/**
@@ -288,7 +292,7 @@ public class OsrscnPanel extends PluginPanel
 	 */
 	private void missingSubmitDialog()
 	{
-		File f = missing.missingFile();
+		Filepath f = missing.missingFile();
 		final com.osrscn.translate.MissingUploader.Submission submission;
 		try
 		{
@@ -307,7 +311,7 @@ public class OsrscnPanel extends PluginPanel
 			Object[] opts = {"复制文件夹路径", "关闭"};
 			String text = config.collectMissing()
 					? (submission.held > 0 ? "当前记录未通过本地提交检查，仍保留在本机。\n请勿直接发送原始文件。"
-							: "还没有可提交的缺词。\n游戏里查不到的文本会记到本地：\n" + f.getName())
+							: "还没有可提交的缺词。\n游戏里查不到的文本会记到本地：\n" + f.getFileName())
 					: "「帮忙补全汉化」还没开启。\n在插件设置的「联系作者 / 反馈」里打开它，游戏里查不到的\n文本会记录到本地文件，之后可以在这里一键提交。";
 			int c = JOptionPane.showOptionDialog(this, message(text), "提交缺词",
 					JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, opts, opts[1]);

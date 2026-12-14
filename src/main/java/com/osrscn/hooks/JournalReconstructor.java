@@ -1,5 +1,6 @@
 package com.osrscn.hooks;
 
+import com.osrscn.text.Tags;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -123,6 +124,7 @@ public final class JournalReconstructor
 		// diary text never does. Treat translated lines as structural so a finished task is not re-grouped
 		// and re-translated (its rendered text keeps literal ASCII like "70"/"(" which would otherwise look
 		// like fresh content and feed an amplifying loop -> a widget with 100+ <br> lines -> client crash).
+		rawLine = Tags.expandTokens(rawLine);
 		if (rawLine.contains("<img="))
 		{
 			return false;
@@ -170,6 +172,7 @@ public final class JournalReconstructor
 		{
 			return "";
 		}
+		s = Tags.expandTokens(s);
 		StringBuilder out = new StringBuilder(s.length());
 		int i = 0;
 		int n = s.length();

@@ -7,11 +7,10 @@ import com.osrscn.AiBackend;
 import com.osrscn.OsrscnConfig;
 import com.osrscn.text.Tags;
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileWriter;
 import java.io.IOException;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -25,7 +24,7 @@ import java.util.regex.Pattern;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.RuneLite;
+import net.runelite.client.util.Filepath;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.Dispatcher;
@@ -129,10 +128,10 @@ public class AiTranslator
 	// the 860 settle gate fires its first requests persist=false (frame unsettled) and replays them
 	// persist=true once stable - without this, guide translations would never survive a restart.
 	private final Set<String> persisted = ConcurrentHashMap.newKeySet();
-	private final File dir = new File(RuneLite.RUNELITE_DIR, "osrscn");
+	private volatile Filepath dir; // set by the plugin after RuneLite had its chance to migrate legacy data
 	private String loadedModel; // model whose cache is currently in memory (per-model on disk)
 	private long generation; // guarded by this; model round trips never reuse request ownership
-	private File cacheFile;
+	private Filepath cacheFile;
 	private volatile long lastDispatch;
 
 	// Custom request headers (apiExtraHeaders) re-parsed only when the configured text changes. The
@@ -355,6 +354,14 @@ public class AiTranslator
 		executor.execute(this::ensureLoaded);
 	}
 
+	/** Hands over the plugin data directory. No disk access happens before this is called. */
+	public synchronized void setDirectory(Filepath directory)
+	{
+		this.dir = directory;
+		this.loadedModel = null;
+		this.cacheFile = null;
+	}
+
 	/** Each model keeps its own disk cache, so switching models doesn't return the old one's output. */
 	private synchronized void ensureLoaded()
 	{
@@ -365,12 +372,24 @@ public class AiTranslator
 		}
 		configurationChanged();
 		loadedModel = model;
-		//noinspection ResultOfMethodCallIgnored
-		dir.mkdirs();
-		cacheFile = new File(dir, "ai_" + model.replaceAll("[^a-zA-Z0-9._-]", "_") + ".tsv");
+		Filepath directory = dir;
+		if (directory == null)
+		{
+			return;
+		}
+		try
+		{
+			directory.createDirectories();
+			cacheFile = directory.join("ai_" + model.replaceAll("[^a-zA-Z0-9._-]", "_") + ".tsv");
+		}
+		catch (IOException | IllegalArgumentException e)
+		{
+			log.warn("OSRSCN: AI cache directory unavailable", e);
+			return;
+		}
 		if (cacheFile.exists())
 		{
-			try (BufferedReader r = Files.newBufferedReader(cacheFile.toPath(), StandardCharsets.UTF_8))
+			try (BufferedReader r = cacheFile.openBufferedReader())
 			{
 				String line;
 				while ((line = r.readLine()) != null)
@@ -392,7 +411,7 @@ public class AiTranslator
 						}
 					}
 				}
-				log.info("OSRSCN AI cache loaded: {} entries ({})", cache.size(), cacheFile.getName());
+				log.info("OSRSCN AI cache loaded: {} entries ({})", cache.size(), cacheFile.getFileName());
 			}
 			catch (Exception e)
 			{
@@ -538,7 +557,7 @@ public class AiTranslator
 		{
 			return; // skip entries that would corrupt the line-based file
 		}
-		try (FileWriter w = new FileWriter(cacheFile, StandardCharsets.UTF_8, true))
+		try (Writer w = cacheFile.openBufferedWriter(StandardOpenOption.CREATE, StandardOpenOption.APPEND))
 		{
 			w.write(english + "\t" + zh + "\n");
 		}
@@ -561,8 +580,14 @@ public class AiTranslator
 		glossaryEchoStreak.clear();
 		if (cacheFile != null)
 		{
-			//noinspection ResultOfMethodCallIgnored
-			cacheFile.delete();
+			try
+			{
+				cacheFile.deleteIfExists();
+			}
+			catch (IOException e)
+			{
+				log.debug("OSRSCN: failed to delete AI cache", e);
+			}
 		}
 	}
 
@@ -845,6 +870,12 @@ public class AiTranslator
 			backoffUntil = System.currentTimeMillis() + delay;
 			log.warn("OSRSCN AI: {} consecutive failures, backing off {}s", n, delay / 1000);
 		}
+	}
+
+	/** True while the last transport attempt failed and no request has succeeded since. */
+	public boolean isFailing()
+	{
+		return failStreak.get() > 0;
 	}
 
 	private void recordSuccess()

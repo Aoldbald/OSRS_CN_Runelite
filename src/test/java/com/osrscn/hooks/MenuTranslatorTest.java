@@ -237,9 +237,9 @@ public class MenuTranslatorTest
 			{
 				Files.write(table, ("english\ttranslation\n" + english + "\t" + chinese + "\n")
 					.getBytes(StandardCharsets.UTF_8));
-				Method parse = TranslationStore.class.getDeclaredMethod("parse", File.class, Category.class);
+				Method parse = TranslationStore.class.getDeclaredMethod("parse", net.runelite.client.util.Filepath.class, Category.class);
 				parse.setAccessible(true);
-				parse.invoke(this, table.toFile(), category);
+				parse.invoke(this, net.runelite.client.util.Filepath.Unchecked.getRooted(table), category);
 			}
 			finally
 			{

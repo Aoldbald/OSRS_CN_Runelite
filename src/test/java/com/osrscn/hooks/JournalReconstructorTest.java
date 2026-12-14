@@ -188,4 +188,24 @@ public class JournalReconstructorTest
 		assertEquals(-1, InterfaceTranslator.findRequirementStart("<col=000000>Enter the Kalphite Hive."));
 		assertEquals(-1, InterfaceTranslator.findRequirementStart("Kill a Vulture."));
 	}
+
+	/** Style tokens (rev 242/243 quest journal) strip like colour tags and never leak into the sentence. */
+	@Test
+	public void styleTokensAreStripped()
+	{
+		assertEquals("I should see what else I can find with the help of the key.",
+				JournalReconstructor.strip("@qj_normal@I should see what else I can find with the help of the key."));
+		assertEquals("QUEST COMPLETE!", JournalReconstructor.strip("@qj_done@QUEST COMPLETE!"));
+		assertEquals("QUEST COMPLETE!", JournalReconstructor.strip("@qj_highlight@QUEST COMPLETE!"));
+		assertEquals("I can start this quest by talking to Ivy Sophista in Taverley.",
+				JournalReconstructor.strip("I can start this quest by talking to @qj_highlight@Ivy Sophista@qj_normal@ in "
+						+ "@qj_highlight@Taverley@qj_normal@."));
+	}
+
+	@Test
+	public void tokenOnlyLineIsNotContent()
+	{
+		assertFalse(JournalReconstructor.isContent("@qj_normal@"));
+		assertTrue(JournalReconstructor.isContent("@qj_normal@I should see."));
+	}
 }

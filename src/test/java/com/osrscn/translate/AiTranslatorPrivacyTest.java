@@ -165,7 +165,7 @@ public class AiTranslatorPrivacyTest
 								(f, method, values) -> { if (method.getName().equals("cancel")) return true;
 									throw new AssertionError(method.getName()); });
 					});
-			inject(ai, "dir", dir); inject(ai, "config", config); inject(ai, "gson", new Gson());
+			inject(ai, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(dir.toPath())); inject(ai, "config", config); inject(ai, "gson", new Gson());
 			inject(ai, "httpClient", new OkHttpClient()
 			{
 				@Override public Call newCall(Request request)
@@ -188,7 +188,7 @@ public class AiTranslatorPrivacyTest
 			transport.setAccessible(true); inject(ai, "ollamaHttpClient", transport.get(ai));
 			// The API branch now returns its own derived client; pin it to the same recording transport.
 			inject(ai, "apiInferenceClient", transport.get(ai));
-			inject(collector, "dir", dir); inject(collector, "config", config); inject(collector, "executor", executor);
+			inject(collector, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(dir.toPath())); inject(collector, "config", config); inject(collector, "executor", executor);
 			inject(translator, "ai", ai); inject(translator, "missing", collector);
 			inject(translator, "store", new TranslationStore()); // Empty maps; never load real data.
 			inject(translator, "glyph", new GlyphService()
@@ -377,7 +377,7 @@ public class AiTranslatorPrivacyTest
 		Fixture f = new Fixture(); f.request(GAME, true).success(GAME_ZH); f.flush();
 		assertTrue(logText().contains(TranslationStore.normalize(GAME))); assertTrue(logText().contains(GAME_ZH));
 		assertTrue(Files.readString(f.file().toPath()).contains(GAME_ZH));
-		assertTrue(Files.readString(f.collector.missingFile().toPath()).contains(GAME));
+		assertTrue(Files.readString(net.runelite.client.util.Filepath.Unchecked.getPath(f.collector.missingFile())).contains(GAME));
 		assertNotNull(f.translator.renderChat(GAME, 0, 200, 14, true, true)); noPlayerBytes();
 	}
 
@@ -413,10 +413,10 @@ public class AiTranslatorPrivacyTest
 	{
 		Fixture f = new Fixture(); f.request(GAME, true).success(GAME_ZH); f.flush();
 		byte[] cache = Files.readAllBytes(f.file().toPath());
-		byte[] missing = Files.readAllBytes(f.collector.missingFile().toPath()); String logs = logText();
+		byte[] missing = Files.readAllBytes(net.runelite.client.util.Filepath.Unchecked.getPath(f.collector.missingFile())); String logs = logText();
 		assertNotNull(f.translator.renderChat(GAME, 0, 200, 14, true, false)); f.flush();
 		assertArrayEquals(cache, Files.readAllBytes(f.file().toPath()));
-		assertArrayEquals(missing, Files.readAllBytes(f.collector.missingFile().toPath())); assertEquals(logs, logText());
+		assertArrayEquals(missing, Files.readAllBytes(net.runelite.client.util.Filepath.Unchecked.getPath(f.collector.missingFile()))); assertEquals(logs, logText());
 	}
 
 	@Test public void customHeaderValuesStayOutOfTheCacheFileAndLogs() throws Exception

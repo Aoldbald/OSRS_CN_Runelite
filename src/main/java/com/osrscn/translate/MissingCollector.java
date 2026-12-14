@@ -1,11 +1,12 @@
 package com.osrscn.translate;
 
 import com.osrscn.OsrscnConfig;
+import com.osrscn.text.Tags;
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileWriter;
+import java.io.IOException;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -21,12 +22,12 @@ import java.util.regex.Pattern;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.RuneLite;
+import net.runelite.client.util.Filepath;
 
 /**
  * Local-only collector for game text that the lookup table can't translate, so the maintainer can
  * batch-translate it later and feed it back into the tables. Writes one entry per unique line to
- * {@code ~/.runelite/osrscn/missing_<install id>.tsv}; the plugin never uploads it (the side panel
+ * {@code ~/.runelite/plugin-data/osrscn/missing_<install id>.tsv}; the plugin never uploads it (the side panel
  * offers a manual clipboard-and-browser submission the user performs themselves).
  *
  * <p>The file carries a stable per-install id (see {@link #installId()}) so files from different
@@ -107,9 +108,28 @@ public class MissingCollector
 
 	private static final String ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-	private final File dir = new File(RuneLite.RUNELITE_DIR, "osrscn");
+	/** Hands over the plugin data directory. No disk access happens before this is called. */
+	public synchronized void setDirectory(Filepath directory)
+	{
+		this.dir = directory;
+		this.file = null;
+		this.installId = null;
+		this.loaded.set(false);
+	}
+
+	private Filepath directory()
+	{
+		Filepath d = dir;
+		if (d == null)
+		{
+			throw new IllegalStateException("Plugin directory not set");
+		}
+		return d;
+	}
+
+	private volatile Filepath dir; // set by the plugin after RuneLite had its chance to migrate legacy data
 	private volatile String installId;
-	private volatile File file; // missing_<installId>.tsv, resolved (and legacy file migrated) lazily
+	private volatile Filepath file; // missing_<installId>.tsv, resolved (and legacy file migrated) lazily
 	private final java.util.Set<String> seen = ConcurrentHashMap.newKeySet();
 	private final ConcurrentLinkedQueue<String> pending = new ConcurrentLinkedQueue<>();
 	private final AtomicBoolean loaded = new AtomicBoolean();
@@ -130,11 +150,11 @@ public class MissingCollector
 	 */
 	public void record(String english, String category, String subCategory, String source)
 	{
-		if (english == null || !config.collectMissing())
+		if (english == null || dir == null || !config.collectMissing())
 		{
 			return;
 		}
-		String t = english.trim();
+		String t = Tags.expandTokens(english).trim();
 		if (t.isEmpty() || t.length() > MAX_LEN || t.indexOf('\t') >= 0 || t.indexOf('\n') >= 0)
 		{
 			return;
@@ -266,12 +286,12 @@ public class MissingCollector
 		{
 			return installId;
 		}
-		File idFile = new File(dir, ".reflow_id");
+		Filepath idFile = directory().join(".reflow_id");
 		try
 		{
 			if (idFile.exists())
 			{
-				String s = new String(Files.readAllBytes(idFile.toPath()), StandardCharsets.UTF_8).trim();
+				String s = readAll(idFile).trim();
 				if (s.matches("[a-z0-9]{4,16}"))
 				{
 					installId = s;
@@ -292,9 +312,8 @@ public class MissingCollector
 		installId = sb.toString();
 		try
 		{
-			//noinspection ResultOfMethodCallIgnored
-			dir.mkdirs();
-			Files.write(idFile.toPath(), installId.getBytes(StandardCharsets.UTF_8));
+			directory().createDirectories();
+			idFile.write(installId.getBytes(StandardCharsets.UTF_8));
 		}
 		catch (Exception e)
 		{
@@ -304,19 +323,19 @@ public class MissingCollector
 	}
 
 	/** The per-install missing file; a legacy {@code missing.tsv} is renamed to it on first access. */
-	public synchronized File missingFile()
+	public synchronized Filepath missingFile()
 	{
 		if (file != null)
 		{
 			return file;
 		}
-		File f = new File(dir, "missing_" + installId() + ".tsv");
-		File legacy = new File(dir, "missing.tsv");
+		Filepath f = directory().join("missing_" + installId() + ".tsv");
+		Filepath legacy = directory().join("missing.tsv");
 		if (legacy.exists() && !f.exists())
 		{
 			try
 			{
-				Files.move(legacy.toPath(), f.toPath());
+				legacy.moveTo(f);
 			}
 			catch (Exception e)
 			{
@@ -338,8 +357,36 @@ public class MissingCollector
 	{
 		flush();
 		if (!pending.isEmpty()) throw new java.io.IOException("Missing rows could not be flushed");
-		File f = missingFile();
-		return f.exists() ? Files.readAllLines(f.toPath(), StandardCharsets.UTF_8) : java.util.Collections.emptyList();
+		Filepath f = missingFile();
+		if (!f.exists())
+		{
+			return java.util.Collections.emptyList();
+		}
+		java.util.List<String> lines = new java.util.ArrayList<>();
+		try (BufferedReader r = f.openBufferedReader())
+		{
+			String line;
+			while ((line = r.readLine()) != null)
+			{
+				lines.add(line);
+			}
+		}
+		return lines;
+	}
+
+	static String readAll(Filepath f) throws IOException
+	{
+		try (java.io.InputStream in = f.openInputStream())
+		{
+			java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+			byte[] buf = new byte[4096];
+			int n;
+			while ((n = in.read(buf)) > 0)
+			{
+				out.write(buf, 0, n);
+			}
+			return new String(out.toByteArray(), StandardCharsets.UTF_8);
+		}
 	}
 
 	private void ensureLoaded()
@@ -348,12 +395,12 @@ public class MissingCollector
 		{
 			return;
 		}
-		File f = missingFile();
+		Filepath f = missingFile();
 		if (!f.exists())
 		{
 			return;
 		}
-		try (BufferedReader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8))
+		try (BufferedReader r = f.openBufferedReader())
 		{
 			String line;
 			boolean first = true;
@@ -407,17 +454,36 @@ public class MissingCollector
 		flusherStarted.set(false);
 	}
 
+	private static boolean isMissingOrEmpty(Filepath f)
+	{
+		try
+		{
+			return !f.exists() || f.size() == 0;
+		}
+		catch (IOException e)
+		{
+			return false;
+		}
+	}
+
 	private synchronized void flush()
 	{
 		if (pending.isEmpty())
 		{
 			return;
 		}
-		File f = missingFile();
-		//noinspection ResultOfMethodCallIgnored
-		f.getParentFile().mkdirs();
-		boolean newFile = !f.exists() || f.length() == 0;
-		try (FileWriter w = new FileWriter(f, StandardCharsets.UTF_8, true))
+		Filepath f = missingFile();
+		boolean newFile = isMissingOrEmpty(f);
+		try
+		{
+			f.getParent().createDirectories();
+		}
+		catch (IOException e)
+		{
+			log.debug("OSRSCN: failed to create missing file directory", e);
+			return;
+		}
+		try (Writer w = f.openBufferedWriter(StandardOpenOption.CREATE, StandardOpenOption.APPEND))
 		{
 			if (newFile)
 			{

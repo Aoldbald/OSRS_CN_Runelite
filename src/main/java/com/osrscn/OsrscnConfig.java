@@ -224,9 +224,10 @@ public interface OsrscnConfig extends Config
 
 	@ConfigItem(
 			keyName = "fontPath",
-			name = "自定义字体",
-			description = "中文字图用的字体文件路径（.ttf/.otf）。留空则用插件内置开源字体（思源黑体"
-					+ "<br>Source Han Sans）。改后即时生效。",
+			name = "自定义字体文件名",
+			description = "只填文件名，如 MyFont.ttf（.ttf/.otf）。先把字体文件放进 RuneLite 文件夹"
+					+ "<br>里的 plugin-data/osrscn/font/ 。留空、填路径或找不到文件时，用插件内置开源"
+					+ "<br>字体（思源黑体 Source Han Sans）。改后即时生效。",
 			section = general,
 			position = 9
 	)

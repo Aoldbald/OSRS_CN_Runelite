@@ -2,6 +2,7 @@ package com.osrscn.translate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -38,7 +39,7 @@ public class TranslationStoreTest
 		// fetchRemoteHashes() returns null immediately and load() never issues an HTTP request.
 		Field dir = TranslationStore.class.getDeclaredField("cacheDir");
 		dir.setAccessible(true);
-		dir.set(store, cacheDir);
+		dir.set(store, net.runelite.client.util.Filepath.Unchecked.getRooted(cacheDir.toPath()));
 		Method load = TranslationStore.class.getDeclaredMethod("load");
 		load.setAccessible(true);
 		load.invoke(store);
@@ -53,5 +54,19 @@ public class TranslationStoreTest
 		assertFalse("the reviewed word must not reach the prompt",
 				store.glossaryPrompt("Will you help me?").contains("Will =>"));
 		assertEquals("", store.glossaryPrompt("Nothing here."));
+	}
+
+	@Test
+	public void baseUrlWithoutTrailingSlashGetsOne() throws Exception
+	{
+		TranslationStore store = new TranslationStore();
+		Field url = TranslationStore.class.getDeclaredField("baseUrl");
+		url.setAccessible(true);
+		store.setBaseUrl("https://fixture.invalid/zh"); // a mirror typed without the final slash
+		assertEquals("https://fixture.invalid/zh/", url.get(store));
+		store.setBaseUrl(" https://fixture.invalid/zh/ ");
+		assertEquals("https://fixture.invalid/zh/", url.get(store));
+		store.setBaseUrl("  ");
+		assertNull(url.get(store));
 	}
 }

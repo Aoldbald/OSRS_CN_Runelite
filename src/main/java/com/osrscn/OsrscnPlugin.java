@@ -43,11 +43,14 @@ import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.overlay.OverlayManager;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.util.HotkeyListener;
 
 @Slf4j
 @PluginDescriptor(
 		name = "OSRSCN",
+		internalName = "osrscn",
+		legacyDataDirectory = "osrscn",
 		description = "Lightweight Simplified Chinese translation for OSRS (lookup + local AI translation for missing text)."
 )
 public class OsrscnPlugin extends Plugin
@@ -269,8 +272,16 @@ public class OsrscnPlugin extends Plugin
 	}
 
 	@Override
-	protected void startUp()
+	protected void startUp() throws java.io.IOException
 	{
+		// Must stay the first thing here: RuneLite moves the legacy ~/.runelite/osrscn folder into
+		// plugin-data on this first call, and skips the move if anything created the target before it.
+		Filepath pluginDirectory = getPluginDirectory();
+		pluginDirectory.createDirectories();
+		store.setDirectory(pluginDirectory);
+		aiTranslator.setDirectory(pluginDirectory);
+		missingCollector.setDirectory(pluginDirectory);
+		glyph.setDirectory(pluginDirectory);
 		ensureCjkUiFontOnMac();
 		store.setBaseUrl(config.dataBaseUrl());
 		store.loadAsync();

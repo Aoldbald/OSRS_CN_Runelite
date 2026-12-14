@@ -326,6 +326,7 @@ public class Translator
 		{
 			return null;
 		}
+		text = Tags.expandTokens(text);
 		List<String> colors = Tags.colorTags(text);
 		if (colors.isEmpty())
 		{
@@ -367,9 +368,17 @@ public class Translator
 				return null;
 			}
 		}
-		return Tags.placeholderCount(zh) == colors.size()
-				? Tags.restoreColors(zh, colors)
-				: Tags.stripColorPlaceholders(zh);
+		if (Tags.placeholderCount(zh) == colors.size())
+		{
+			return Tags.restoreColors(zh, colors);
+		}
+		if (collect && category != null)
+		{
+			// Only a plain row (or a placeholder-dropping reply) matched, so the line loses its colours:
+			// collect the coloured key so the data gains a row that keeps them.
+			missing.record(colouredCollectKey(text), category, collectKey(subCategory), collectKey(source));
+		}
+		return Tags.stripColorPlaceholders(zh);
 	}
 
 	/**
@@ -709,6 +718,10 @@ public class Translator
 		{
 			return null;
 		}
+		if (!playerChat)
+		{
+			text = Tags.expandTokens(text);
+		}
 		// Preserve the identity frame before per-line collection can detach its sensitive tail.
 		boolean identity = hasIdentityContext(text);
 		if (identity) collectSource = null;
@@ -759,6 +772,11 @@ public class Translator
 							// first highlight looks wrong, keep the base colour instead.
 							int wrap = lineColors.size() > 1 ? colorRgb : Tags.firstColor(line, colorRgb);
 							lzh = "<col=" + Tags.hex(wrap) + ">" + pz + "</col>";
+							if (lineColors.size() > 1 && collectSource != null)
+							{
+								// highlights lost: collect the coloured key so the data gains a row keeping them
+								missing.record(colouredCollectKey(line), collectSource, "", "");
+							}
 						}
 					}
 				}
@@ -835,7 +853,21 @@ public class Translator
 	private String collectKey(String s)
 	{
 		if (s == null || s.isEmpty()) return "";
-		String k = Tags.placeholdColors(Tags.stripStyle(s)).trim();
+		return maskNames(Tags.placeholdColors(Tags.stripStyle(s)).trim());
+	}
+
+	/** Like {@link #collectKey} but keeps colours as {@code <colNumN>}: for lines whose highlights a plain row loses. */
+	private String colouredCollectKey(String s)
+	{
+		if (s == null || s.isEmpty()) return "";
+		String k = Tags.placeholdColors(UNDERLINE_STRIKE.matcher(Tags.expandTokens(s)).replaceAll("")).trim();
+		return maskNames(k);
+	}
+
+	private static final Pattern UNDERLINE_STRIKE = Pattern.compile("(?i)</?(?:u|str)[^>]*>");
+
+	private String maskNames(String k)
+	{
 		String name = playerName();
 		if (name != null && !name.isEmpty())
 		{

@@ -2,11 +2,8 @@ package com.osrscn.translate;
 
 import com.google.gson.Gson;
 import com.osrscn.OsrscnConfig;
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.channels.FileChannel;
@@ -22,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.client.util.Filepath;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.MediaType;
@@ -91,7 +89,7 @@ public class MissingUploader
 	{
 		try
 		{
-			File f = collector.missingFile();
+			Filepath f = collector.missingFile();
 			if (!f.exists())
 			{
 				return 0;
@@ -99,7 +97,7 @@ public class MissingUploader
 			List<String> snapshot = collector.uploadSnapshot();
 			int lines = snapshot.size();
 			String state = stateText();
-			int sent = readWatermark(f.getName(), snapshot, state);
+			int sent = readWatermark(f.getFileName(), snapshot, state);
 			// No watermark yet: the first tick starts it at the current size (the backlog is never
 			// sent), so nothing is actually pending.
 			if (sent == 0 && (state.trim().isEmpty() || state.trim().split("\t", -1).length == 2)) return 0;
@@ -167,13 +165,13 @@ public class MissingUploader
 	private boolean uploadNextBatch() throws IOException
 	{
 		List<String> lines = collector.uploadSnapshot();
-		File f = collector.missingFile();
+		Filepath f = collector.missingFile();
 		if (!f.exists())
 		{
 			return false;
 		}
 		String priorState = stateText();
-		int sent = readWatermark(f.getName(), lines, priorState); // line 0 is the header, never sent
+		int sent = readWatermark(f.getFileName(), lines, priorState); // line 0 is the header, never sent
 		if (sent == 0 && (priorState.trim().isEmpty() || priorState.trim().split("\t", -1).length == 2))
 		{
 			// First upload for this file: start the watermark at the current size. The backlog was
@@ -241,9 +239,9 @@ public class MissingUploader
 		return true;
 	}
 
-	private File stateFile()
+	private Filepath stateFile()
 	{
-		return new File(collector.missingFile().getParentFile(), ".upload_state");
+		return collector.missingFile().getParent().join(".upload_state");
 	}
 
 	/** Filtered manual submission, sharing exactly the automatic upload boundary. */
@@ -271,7 +269,7 @@ public class MissingUploader
 		return new Submission(safe, total - safe.size());
 	}
 
-	private List<String> approvedRows(File f, List<String> lines, int sent, int end) throws IOException
+	private List<String> approvedRows(Filepath f, List<String> lines, int sent, int end) throws IOException
 	{
 		List<String> batch = new ArrayList<>();
 		StringBuilder held = new StringBuilder();
@@ -294,7 +292,7 @@ public class MissingUploader
 
 	private String stateText() throws IOException
 	{
-		return stateFile().exists() ? Files.readString(stateFile().toPath(), StandardCharsets.UTF_8) : "";
+		return stateFile().exists() ? MissingCollector.readAll(stateFile()) : "";
 	}
 
 	/** Accept the legacy cursor, but bind every new cursor to the inspected file prefix. */
@@ -319,50 +317,50 @@ public class MissingUploader
 		return MissingPrivacy.hash(String.join("\n", lines.subList(0, end)) + "\n");
 	}
 
-	private void recordHolds(File f, List<String> lines, int start, int end, String held) throws IOException
+	private void recordHolds(Filepath f, List<String> lines, int start, int end, String held) throws IOException
 	{
-		String receipt = MissingPrivacy.VERSION + "\t" + MissingPrivacy.hash(f.getName()) + "\t"
+		String receipt = MissingPrivacy.VERSION + "\t" + MissingPrivacy.hash(f.getFileName()) + "\t"
 				+ start + "\t" + end + "\t" + prefixHash(lines, end) + "\n" + held;
-		Path directory = f.toPath().getParent().resolve(".missing_privacy_holds");
-		Files.createDirectories(directory);
-		Path target = directory.resolve(MissingPrivacy.hash(receipt) + ".tsv");
-		if (Files.exists(target))
+		Filepath directory = f.getParent().join(".missing_privacy_holds");
+		directory.createDirectories();
+		Filepath target = directory.join(MissingPrivacy.hash(receipt) + ".tsv");
+		if (target.exists())
 		{
-			if (!receipt.equals(Files.readString(target, StandardCharsets.UTF_8)))
+			if (!receipt.equals(MissingCollector.readAll(target)))
 				throw new IOException("Missing hold receipt changed");
 			return;
 		}
 		writeAtomic(target, receipt);
 	}
 
-	private void commitWatermark(File f, List<String> snapshot, int end, String priorState) throws IOException
+	private void commitWatermark(Filepath f, List<String> snapshot, int end, String priorState) throws IOException
 	{
 		synchronized (collector)
 		{
-			if (!f.equals(collector.missingFile()) || !priorState.equals(stateText()))
+			if (!f.toString().equals(collector.missingFile().toString()) || !priorState.equals(stateText()))
 				throw new IOException("Missing upload state changed during request");
 			List<String> current = collector.uploadSnapshot();
 			if (current.size() < end || !prefixHash(current, end).equals(prefixHash(snapshot, end)))
 				throw new IOException("Missing upload file changed during request");
-			writeWatermark(f.getName(), end, snapshot);
+			writeWatermark(f.getFileName(), end, snapshot);
 		}
 	}
 
 	private void writeWatermark(String fileName, int end, List<String> lines) throws IOException
 	{
-		writeAtomic(stateFile().toPath(), fileName + "\t" + end + "\t" + prefixHash(lines, end));
+		writeAtomic(stateFile(), fileName + "\t" + end + "\t" + prefixHash(lines, end));
 	}
 
 	/** Failure leaves the previous state and any temporary evidence intact. */
-	private static void writeAtomic(Path target, String value) throws IOException
+	private static void writeAtomic(Filepath target, String value) throws IOException
 	{
-		Path temporary = Files.createTempFile(target.getParent(), ".missing-write-", ".tmp");
-		try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE))
+		Filepath temporary = target.getParent().createTempFile(".missing-write-", ".tmp");
+		try (FileChannel channel = temporary.openFileChannel(StandardOpenOption.WRITE))
 		{
 			ByteBuffer bytes = StandardCharsets.UTF_8.encode(value);
 			while (bytes.hasRemaining()) channel.write(bytes);
 			channel.force(true);
 		}
-		Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		temporary.moveTo(target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 	}
 }

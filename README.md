@@ -21,8 +21,11 @@ displays it inline via `<img=N>`, so translated text shows up in the original ga
 ## Translation data
 
 The translation tables are not bundled in the plugin. On first run the plugin
-downloads them from a public data source into `~/.runelite/osrscn/zh/` and caches
+downloads them from a public data source into `~/.runelite/plugin-data/osrscn/zh/` and caches
 them locally.
+
+To use your own font, put the font file into `~/.runelite/plugin-data/osrscn/font/` and
+enter only its file name in the **custom font file name** setting.
 
 You can point the **translation data URL** config option at a mirror (for example a
 faster regional mirror) if the default source is slow for you.
@@ -122,8 +125,11 @@ OSRS 原生界面无法直接显示中文。OSRSCN 把每个汉字渲染成小�
 
 ## 译文数据
 
-译文表不打包进插件。首次运行时插件会从公开数据源下载到 `~/.runelite/osrscn/zh/`
+译文表不打包进插件。首次运行时插件会从公开数据源下载到 `~/.runelite/plugin-data/osrscn/zh/`
 并在本地缓存。
+
+想用自己的字体：把字体文件放进 `~/.runelite/plugin-data/osrscn/font/`，
+在设置里的 **自定义字体文件名** 只填文件名即可。
 
 如果默认数据源对你太慢，可以在配置里把 **翻译数据地址** 改成镜像地址。
 

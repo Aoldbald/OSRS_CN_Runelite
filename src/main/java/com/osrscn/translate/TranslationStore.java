@@ -1,12 +1,9 @@
 package com.osrscn.translate;
 
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.regex.Pattern;
 import java.util.ArrayList;
@@ -19,7 +16,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.RuneLite;
+import net.runelite.client.util.Filepath;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -76,7 +73,7 @@ public class TranslationStore
 			Category.SKILL_GUIDE, Category.SUPPLEMENT, Category.LVL_UP, Category.ACTIONS,
 			Category.INVENTORY_ACTIONS);
 
-	private final File cacheDir = new File(RuneLite.RUNELITE_DIR, "osrscn/zh");
+	private volatile Filepath cacheDir; // set by the plugin after RuneLite had its chance to migrate legacy data
 	private final Map<Category, Map<String, String>> maps = new EnumMap<>(Category.class);
 	private final Map<Category, Map<String, String>> lowerMaps = new EnumMap<>(Category.class); // case-insensitive index
 	private volatile boolean loaded;
@@ -90,6 +87,12 @@ public class TranslationStore
 
 	public TranslationStore()
 	{
+		this(null);
+	}
+
+	TranslationStore(Filepath cacheDir)
+	{
+		this.cacheDir = cacheDir;
 		for (Category c : Category.values())
 		{
 			maps.put(c, new ConcurrentHashMap<>());
@@ -100,9 +103,17 @@ public class TranslationStore
 		}
 	}
 
+	/** Hands over the plugin data directory. No disk access happens before this is called. */
+	public void setDirectory(Filepath pluginDirectory)
+	{
+		this.cacheDir = pluginDirectory.join("zh");
+	}
+
 	public void setBaseUrl(String url)
 	{
-		this.baseUrl = (url == null || url.trim().isEmpty()) ? null : url.trim();
+		String u = url == null ? "" : url.trim();
+		// file names are appended directly: a mirror typed without the final slash would fail every refresh
+		this.baseUrl = u.isEmpty() ? null : (u.endsWith("/") ? u : u + "/");
 	}
 
 	public boolean isLoaded()
@@ -174,18 +185,22 @@ public class TranslationStore
 	{
 		try
 		{
-			//noinspection ResultOfMethodCallIgnored
-			cacheDir.mkdirs();
+			Filepath cacheDir = this.cacheDir;
+			if (cacheDir == null)
+			{
+				throw new IllegalStateException("Plugin directory not set");
+			}
+			cacheDir.createDirectories();
 			// Refresh stale tables against the published hash list; without this, existing
 			// installs would keep their first-download copies forever. Any failure keeps the
 			// cached copy - the check must never block startup.
 			Map<String, String> remote = fetchRemoteHashes();
 			for (Category c : Category.values())
 			{
-				File f = new File(cacheDir, c.file);
+				Filepath f = cacheDir.join(c.file);
+				String want = remote == null ? null : remote.get(c.file);
 				if (f.exists() && remote != null)
 				{
-					String want = remote.get(c.file);
 					if (want != null && !want.equalsIgnoreCase(sha256(f)))
 					{
 						try
@@ -228,11 +243,11 @@ public class TranslationStore
 		}
 	}
 
-	private void parse(File f, Category c) throws Exception
+	private void parse(Filepath f, Category c) throws Exception
 	{
 		Map<String, String> into = maps.get(c);
 		Map<String, String> lower = lowerMaps.get(c); // null for non-loose categories
-		try (BufferedReader r = Files.newBufferedReader(f.toPath(), StandardCharsets.UTF_8))
+		try (BufferedReader r = f.openBufferedReader())
 		{
 			String line = r.readLine(); // header
 			while ((line = r.readLine()) != null)
@@ -294,9 +309,9 @@ public class TranslationStore
 		}
 	}
 
-	private static String sha256(File f)
+	private static String sha256(Filepath f)
 	{
-		try (InputStream in = Files.newInputStream(f.toPath()))
+		try (InputStream in = f.openInputStream())
 		{
 			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
 			byte[] buf = new byte[8192];
@@ -329,7 +344,7 @@ public class TranslationStore
 		return httpClient.newBuilder().callTimeout(callTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS).build();
 	}
 
-	private void download(String url, File dest) throws Exception
+	private void download(String url, Filepath dest) throws Exception
 	{
 		log.info("OSRSCN: downloading {}", url);
 		Request request = new Request.Builder().url(url).build();
@@ -341,25 +356,18 @@ public class TranslationStore
 			}
 			// Download to a temp file and swap it in atomically, so an interrupted download can
 			// never leave a truncated table that the exists() check would treat as complete.
-			Path tmp = dest.toPath().resolveSibling(dest.getName() + ".tmp");
+			Filepath tmp = dest.getParent().createTempFile(dest.getFileName(), ".tmp");
 			try
 			{
-				try (InputStream in = response.body().byteStream())
+				try (InputStream in = response.body().byteStream(); java.io.OutputStream out = tmp.openOutputStream())
 				{
-					Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+					in.transferTo(out);
 				}
-				try
-				{
-					Files.move(tmp, dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-				}
-				catch (java.nio.file.AtomicMoveNotSupportedException e)
-				{
-					Files.move(tmp, dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
-				}
+				tmp.moveTo(dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			}
 			finally
 			{
-				Files.deleteIfExists(tmp);
+				tmp.deleteIfExists();
 			}
 		}
 	}

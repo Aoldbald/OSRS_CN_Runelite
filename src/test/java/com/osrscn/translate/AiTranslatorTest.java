@@ -122,7 +122,7 @@ public class AiTranslatorTest
 							default: throw new AssertionError("Unexpected config read: " + m.getName());
 						}
 					});
-			inject(ai, "dir", dir); // Before any load; never touch RuneLite's real cache directory.
+			inject(ai, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(dir.toPath())); // Before any load; never touch RuneLite's real cache directory.
 			inject(ai, "config", config);
 			inject(ai, "gson", new Gson());
 			inject(ai, "executor", Proxy.newProxyInstance(getClass().getClassLoader(),

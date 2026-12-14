@@ -608,8 +608,8 @@ public class PlayerChatPipelineTest
                     glyphTexts.add(text); glyphColors.add(rgb); return "<img=" + rgb + ">";
                 }
             };
-            inject(ai, "dir", root.toFile()); inject(ai, "config", config); inject(ai, "gson", new Gson()); inject(ai, "httpClient", http);
-            inject(collector, "dir", root.toFile()); inject(collector, "config", config);
+            inject(ai, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(root)); inject(ai, "config", config); inject(ai, "gson", new Gson()); inject(ai, "httpClient", http);
+            inject(collector, "dir", net.runelite.client.util.Filepath.Unchecked.getRooted(root)); inject(collector, "config", config);
             Translator translator = new Translator();
             inject(translator, "client", client); inject(translator, "store", new TranslationStore()); inject(translator, "ai", ai);
             inject(translator, "glyph", glyph); inject(translator, "missing", collector);
